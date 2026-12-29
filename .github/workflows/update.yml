@@ -1,0 +1,57 @@
+name: Update Thumbnails
+
+on:
+    schedule:
+        - cron: '0 */3 * * *'
+        - cron: '30 1 1 * *'
+    workflow_dispatch:
+        inputs:
+            mode:
+                description: Thumbnail update mode
+                type: choice
+                default: add-new
+                options:
+                    - add-new
+                    - refresh
+
+concurrency:
+    group: thumbnail-update
+    cancel-in-progress: false
+
+jobs:
+    update-thumbnails:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout Repo
+              uses: actions/checkout@v3
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v3
+              with:
+                  node-version: '22'
+
+            - name: Enable Corepack
+              run: corepack enable
+
+            - name: Install Dependencies
+              run: yarn install --immutable
+
+            - name: Build TS Files
+              run: yarn tsc
+
+            - name: Run Thumbnail Update Script
+              env:
+                  UPDATE_MODE: ${{ github.event_name == 'schedule' && github.event.schedule == '30 1 1 * *' && 'refresh' || inputs.mode || 'add-new' }}
+              run: node . "$UPDATE_MODE"
+
+            - name: Commit and Push Changes
+              run: |
+                  git config --global user.name "GitHub Action"
+                  git config --global user.email "action@github.com"
+                  git add levels og packs overwrite
+                  if git diff-index --quiet HEAD; then
+                    echo "No changes to commit"
+                  else
+                    git commit -m "Update cropped thumbnails [skip ci]"
+                    git push
+                  fi

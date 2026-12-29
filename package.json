@@ -1,0 +1,22 @@
+{
+    "name": "aredl-thumbnails-updater",
+    "version": "1.1.1",
+    "main": "dist/index.js",
+    "license": "MIT",
+    "dependencies": {
+        "canvas": "^3.2.5",
+        "p-limit": "^7.3.3",
+        "sharp": "^0.35.6"
+    },
+    "dependenciesMeta": {
+        "canvas": {
+            "built": true
+        }
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.12",
+        "prettier": "^3.10.3",
+        "typescript": "^7.1.2"
+    },
+    "packageManager": "yarn@4.19.0"
+}
