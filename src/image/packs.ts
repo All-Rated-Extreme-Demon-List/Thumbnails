@@ -1,5 +1,3 @@
-import fs from 'fs';
-import path from 'path';
 import sharp from 'sharp';
 import { createCanvas, loadImage } from 'canvas';
 import pLimit from 'p-limit';
@@ -7,22 +5,21 @@ import {
     PACKS_API_URL,
     PLAT_PACKS_API_URL,
     THUMBNAIL_BASE_URL,
-    DIRECTORIES,
     CARD_HEIGHT,
     CONCURRENT_LIMIT,
     PACK_DEZOOM,
 } from '../config';
-import { fetchJson } from '../utils/fetch';
+import { fetchJson, fetchBuffer } from '../utils/fetch';
 import { createCanvasGradientFromCssString } from '../utils/gradient';
 import { PackTier } from '../types/packs';
 import { UpdateMode } from '../types/update';
+import type { R2ThumbnailStore } from '../storage/r2';
 
 async function processPacksThumbnails(
-    mode: UpdateMode = 'add-new',
-    changedLevels: ReadonlySet<number> = new Set(),
+    mode: UpdateMode,
+    changedLevels: ReadonlySet<number>,
+    store: R2ThumbnailStore,
 ) {
-    fs.mkdirSync(DIRECTORIES.packs, { recursive: true });
-
     console.log('Fetching packs...');
     const [aredlPackTiers, areplPackTiers] = await Promise.all([
         fetchJson<PackTier[]>(PACKS_API_URL),
@@ -49,14 +46,15 @@ async function processPacksThumbnails(
                 return;
             }
 
-            const packOutputPath = path.join(
-                DIRECTORIES.packs,
-                `${pack.id}.webp`,
-            );
+            const packOutputPath = `packs/${pack.id}.webp`;
             if (
                 mode === 'add-new' &&
-                fs.existsSync(packOutputPath) &&
-                !pack.levels.some((level) => changedLevels.has(level.level_id))
+                store.has(packOutputPath) &&
+                !pack.levels.some(
+                    (level) =>
+                        changedLevels.has(level.level_id) ||
+                        store.pendingLevels.has(level.level_id),
+                )
             ) {
                 processedCount++;
                 return;
@@ -90,14 +88,15 @@ async function processPacksThumbnails(
 
             for (let i = 0; i < pack.levels.length; i++) {
                 const level = pack.levels[i];
-                const localFullPath = path.join(
-                    DIRECTORIES.levels.full,
-                    `${level.level_id}.webp`,
-                );
+                const localFullPath = `levels/full/${level.level_id}.webp`;
 
                 let image;
                 try {
-                    const webpBuffer = fs.readFileSync(localFullPath);
+                    const webpBuffer = store.has(localFullPath)
+                        ? await store.read(localFullPath)
+                        : await fetchBuffer(
+                              `${THUMBNAIL_BASE_URL}/${level.level_id}/high`,
+                          );
                     const pngBuffer = await sharp(webpBuffer).png().toBuffer();
                     image = await loadImage(pngBuffer);
                 } catch (readError) {
@@ -105,20 +104,7 @@ async function processPacksThumbnails(
                         `Failed to load local thumbnail for level ${level.level_id} in pack ${pack.id}:`,
                         readError,
                     );
-                    // Fallback to remote PNG
-                    try {
-                        const remotePngUrl = `${THUMBNAIL_BASE_URL}/${level.level_id}.png`;
-                        console.warn(
-                            `Attempting to load from remote: ${remotePngUrl}`,
-                        );
-                        image = await loadImage(remotePngUrl);
-                    } catch (remoteError) {
-                        console.warn(
-                            `Failed to load thumbnail for level ${level.level_id} in pack ${pack.id}:`,
-                            remoteError,
-                        );
-                        continue;
-                    }
+                    throw new Error(`Failed to load level ${level.level_id}`);
                 }
 
                 const destinationXStart = i * thumbnailWidth;
@@ -185,14 +171,20 @@ async function processPacksThumbnails(
                 .webp({ quality: 70 })
                 .toBuffer();
 
-            fs.writeFileSync(packOutputPath, croppedBuffer);
+            await store.write(packOutputPath, croppedBuffer);
 
             processedCount++;
             console.log(`Processed packs: ${processedCount}/${totalPacks}`);
         }),
     );
 
-    await Promise.all(tasks);
+    const results = await Promise.allSettled(tasks);
+    const failed = results.filter((result) => result.status === 'rejected');
+    if (failed.length) {
+        for (const result of failed)
+            if (result.status === 'rejected') console.error(result.reason);
+        throw new Error(`${failed.length} packs failed to generate or upload`);
+    }
 }
 
 export { processPacksThumbnails };

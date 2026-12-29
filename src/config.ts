@@ -1,30 +1,18 @@
 import path from 'path';
-export const ROOT_DIRECTORY = path.resolve(process.cwd());
+const ROOT_DIRECTORY = path.resolve(process.cwd());
 
-export const LEVELS_API_URL = 'https://api.aredl.net/v2/api/aredl/levels';
-export const PLAT_LEVELS_API_URL = 'https://api.aredl.net/v2/api/arepl/levels';
+export const LEVELS_API_URL = 'https://api.aredl.net/v2/api/classic/levels';
+export const PLAT_LEVELS_API_URL =
+    'https://api.aredl.net/v2/api/platformer/levels';
 export const PACKS_API_URL =
-    'https://api.aredl.net/v2/api/aredl/pack-tiers?v=thumbnails';
+    'https://api.aredl.net/v2/api/classic/pack-tiers?v=thumbnails';
 export const PLAT_PACKS_API_URL =
-    'https://api.aredl.net/v2/api/arepl/pack-tiers?v=thumbnails';
+    'https://api.aredl.net/v2/api/platformer/pack-tiers?v=thumbnails';
 export const THUMBNAIL_BASE_URL = 'https://levelthumbs.prevter.me/thumbnail';
 
-export const DIRECTORIES = {
-    overwrite: {
-        full: path.join(ROOT_DIRECTORY, 'overwrite', 'full'),
-        cards: path.join(ROOT_DIRECTORY, 'overwrite', 'cards'),
-    },
-    levels: {
-        full: path.join(ROOT_DIRECTORY, 'levels', 'full'),
-        cards: path.join(ROOT_DIRECTORY, 'levels', 'cards'),
-    },
-    og: {
-        levels: {
-            full: path.join(ROOT_DIRECTORY, 'og', 'levels', 'full'),
-            cards: path.join(ROOT_DIRECTORY, 'og', 'levels', 'cards'),
-        },
-    },
-    packs: path.join(ROOT_DIRECTORY, 'packs'),
+export const OVERWRITE_DIRECTORIES = {
+    full: path.join(ROOT_DIRECTORY, 'overwrite', 'full'),
+    cards: path.join(ROOT_DIRECTORY, 'overwrite', 'cards'),
 };
 
 export const CARD_HEIGHT = 200;

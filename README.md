@@ -1,9 +1,9 @@
 # AREDL Thumbnails
 
-This repository serves as a utility repo to store thumbnails used on the AREDL V3 site frontend.
+This repository generates the thumbnails used on the AREDL V3 site frontend and publishes them to Cloudflare R2
 
-This uses base thumbnails from the [Levels thumbnails geode mod repo](https://github.com/cdc-sys/level-thumbnails).
-This repo stores :
+This uses base thumbnails from the [Levels thumbnails geode mod](https://levelthumbs.prevter.me/).  
+R2 (https://thumbnails.aredl.net) stores:
 
 - For each level that's on AREDL :
     - A full version of the thumbnail in /levels/full

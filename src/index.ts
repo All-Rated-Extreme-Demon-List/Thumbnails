@@ -1,17 +1,22 @@
 import { processLevelsThumbnails } from './image/levels';
 import { processPacksThumbnails } from './image/packs';
-import { UpdateMode } from './types/update';
+import { openR2Store } from './storage/r2';
 
 async function runThumbnailUpdate() {
     const args = process.argv.slice(2);
-    const mode: UpdateMode =
-        args.length === 0 ? 'add-new' : (args[0] as UpdateMode);
-    if (args.length > 1 || !['add-new', 'refresh'].includes(mode)) {
+    const mode = args[0] ?? 'add-new';
+    if (args.length > 1 || (mode !== 'add-new' && mode !== 'refresh')) {
         throw new Error('Usage: node . [add-new|refresh]');
     }
+    const store = await openR2Store();
     console.log(`Thumbnail update mode: ${mode}`);
-    const changedLevels = await processLevelsThumbnails(mode);
-    await processPacksThumbnails(mode, changedLevels);
+    try {
+        const changedLevels = await processLevelsThumbnails(mode, store);
+        await processPacksThumbnails(mode, changedLevels, store);
+        store.packsComplete();
+    } finally {
+        await store.finish();
+    }
     console.log('All thumbnails updated.');
 }
 runThumbnailUpdate().catch((error) => {
