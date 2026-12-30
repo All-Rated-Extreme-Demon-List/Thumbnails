@@ -1,0 +1,56 @@
+name: Reset Preview Thumbnails
+
+on:
+    schedule:
+        - cron: '30 3 * * 1'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: thumbnail-update
+    cancel-in-progress: false
+
+jobs:
+    sync-preview:
+        runs-on: ubuntu-latest
+        env:
+            R2_BUCKET: ${{ vars.R2_BUCKET }}
+            R2_PREVIEW_BUCKET: ${{ vars.R2_PREVIEW_BUCKET }}
+            R2_PREVIEW_PUBLIC_BASE_URL: ${{ vars.R2_PREVIEW_PUBLIC_BASE_URL }}
+            CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+            CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+            RCLONE_CONFIG_R2_TYPE: s3
+            RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+            RCLONE_CONFIG_R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+            RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+            RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+            RCLONE_CONFIG_R2_REGION: auto
+            RCLONE_CONFIG_R2_NO_CHECK_BUCKET: 'true'
+        steps:
+            - name: Checkout Repo
+              uses: actions/checkout@v3
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v3
+              with:
+                  node-version: '22'
+
+            - name: Setup rclone
+              run: |
+                  curl --fail --show-error --location \
+                    https://downloads.rclone.org/rclone-current-linux-amd64.zip \
+                    --output "$RUNNER_TEMP/rclone.zip"
+                  unzip -q "$RUNNER_TEMP/rclone.zip" -d "$RUNNER_TEMP/rclone"
+                  mkdir -p "$RUNNER_TEMP/bin"
+                  cp "$RUNNER_TEMP"/rclone/rclone-*-linux-amd64/rclone "$RUNNER_TEMP/bin/rclone"
+                  chmod +x "$RUNNER_TEMP/bin/rclone"
+                  echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+            - name: Restore dev from prod
+              id: sync
+              run: |
+                  rclone sync "r2:$R2_BUCKET" "r2:$R2_PREVIEW_BUCKET" \
+                    --checksum --metadata --fast-list \
+                    --combined "$RUNNER_TEMP/preview-sync.txt"
