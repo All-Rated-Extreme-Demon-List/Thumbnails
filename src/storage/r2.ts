@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import {
     GetObjectCommand,
+    ListObjectsV2Command,
     PutObjectCommand,
     S3Client,
 } from '@aws-sdk/client-s3';
@@ -11,6 +12,7 @@ const MANIFEST_KEY = '_meta/thumbnails.json';
 const IMAGE_CACHE_CONTROL = 'public, max-age=3600, s-maxage=604800';
 
 type Entry = { sha256: string; cacheControl: string };
+type WriteOptions = { createOnly?: boolean; cacheControl?: string };
 type Manifest = {
     version: 1;
     objects: Record<string, Entry>;
@@ -76,64 +78,105 @@ export async function openR2Store() {
     const reads = new Map<string, Promise<Buffer>>();
 
     function read(key: string): Promise<Buffer> {
-        const entry = manifest.objects[key];
-        if (!entry)
-            return Promise.reject(
-                new Error(`Thumbnail not in manifest: ${key}`),
-            );
         const cached = reads.get(key);
         if (cached) return cached;
+        const expectedHash = manifest.objects[key]?.sha256;
         const request = client
             .send(new GetObjectCommand({ Bucket: bucket, Key: key }))
             .then(async ({ Body }) => {
-                if (!Body) throw new Error(`R2 returned no image body: ${key}`);
-                const buffer = Buffer.from(await Body.transformToByteArray());
-                if (imageHash(buffer) !== entry.sha256)
+                if (!Body)
+                    throw new Error(`R2 returned no object body: ${key}`);
+                const body = Buffer.from(await Body.transformToByteArray());
+                if (expectedHash && imageHash(body) !== expectedHash)
                     throw new Error(
                         `R2 image does not match the manifest: ${key}`,
                     );
                 downloaded++;
-                return buffer;
+                return body;
             })
             .catch((error) => {
-                reads.delete(key);
+                if (reads.get(key) === request) reads.delete(key);
                 throw error;
             });
         reads.set(key, request);
         return request;
     }
 
-    async function write(key: string, buffer: Buffer): Promise<boolean> {
-        if (
-            !/^(?:levels\/(?:full|cards)\/\d+|og\/levels\/(?:full|cards)\/\d+|packs\/[a-zA-Z0-9-]+)\.webp$/.test(
+    async function list(prefix: string): Promise<Set<string>> {
+        const keys = new Set<string>();
+        let token: string | undefined;
+        do {
+            const page = await client.send(
+                new ListObjectsV2Command({
+                    Bucket: bucket,
+                    Prefix: prefix,
+                    ContinuationToken: token,
+                }),
+            );
+            for (const { Key } of page.Contents ?? []) {
+                if (Key) keys.add(Key);
+            }
+            token = page.NextContinuationToken;
+            if (page.IsTruncated && !token)
+                throw new Error('R2 returned an incomplete object listing.');
+        } while (token);
+        return keys;
+    }
+
+    async function write(
+        key: string,
+        buffer: Buffer,
+        options: WriteOptions = {},
+    ): Promise<boolean> {
+        const published =
+            /^(?:levels\/(?:full|cards)\/\d+|og\/levels\/(?:full|cards)\/\d+|packs\/[a-zA-Z0-9-]+)\.webp$/.test(
                 key,
-            )
-        ) {
-            throw new Error(`Invalid thumbnail key: ${key}`);
-        }
+            );
+        const cacheControl = options.cacheControl ?? IMAGE_CACHE_CONTROL;
         buffer = await ensureWebp(buffer);
         const sha256 = imageHash(buffer);
         const previous = manifest.objects[key];
         const contentChanged = previous?.sha256 !== sha256;
-        if (!contentChanged && previous.cacheControl === IMAGE_CACHE_CONTROL)
+        if (
+            published &&
+            !options.createOnly &&
+            !contentChanged &&
+            previous.cacheControl === cacheControl
+        )
             return false;
 
-        await client.send(
-            new PutObjectCommand({
-                Bucket: bucket,
-                Key: key,
-                Body: buffer,
-                ContentType: 'image/webp',
-                CacheControl: IMAGE_CACHE_CONTROL,
-            }),
-        );
-        manifest.objects[key] = { sha256, cacheControl: IMAGE_CACHE_CONTROL };
+        try {
+            await client.send(
+                new PutObjectCommand({
+                    Bucket: bucket,
+                    Key: key,
+                    Body: buffer,
+                    ContentType: 'image/webp',
+                    CacheControl: cacheControl,
+                    IfNoneMatch: options.createOnly ? '*' : undefined,
+                }),
+            );
+        } catch (error) {
+            if (
+                options.createOnly &&
+                ((error as { $metadata?: { httpStatusCode?: number } })
+                    .$metadata?.httpStatusCode === 412 ||
+                    (error as { name?: string }).name === 'PreconditionFailed')
+            ) {
+                reads.delete(key);
+                return false;
+            }
+            throw error;
+        }
         reads.set(key, Promise.resolve(buffer));
         uploadedKeys.add(key);
-        const match = /^levels\/full\/(\d+)\.webp$/.exec(key);
-        if (contentChanged && match) pendingLevels.add(Number(match[1]));
-        dirty = true;
-        return contentChanged;
+        if (published) {
+            manifest.objects[key] = { sha256, cacheControl };
+            const match = /^levels\/full\/(\d+)\.webp$/.exec(key);
+            if (contentChanged && match) pendingLevels.add(Number(match[1]));
+            dirty = true;
+        }
+        return published ? contentChanged : true;
     }
 
     return {
@@ -141,6 +184,7 @@ export async function openR2Store() {
             Object.prototype.hasOwnProperty.call(manifest.objects, key),
         read,
         write,
+        list,
         pendingLevels,
         packsComplete() {
             if (pendingLevels.size) {

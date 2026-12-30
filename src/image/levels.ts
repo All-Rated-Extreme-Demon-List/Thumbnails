@@ -1,13 +1,9 @@
-import fs from 'fs';
-import path from 'path';
 import sharp from 'sharp';
 import pLimit from 'p-limit';
 import {
     LEVELS_API_URL,
     PLAT_LEVELS_API_URL,
     THUMBNAIL_BASE_URL,
-    OVERWRITE_DIRECTORIES,
-    CARD_HEIGHT,
     OG_FULL_SIZE,
     OG_CARD_SIZE,
     CONCURRENT_LIMIT,
@@ -16,29 +12,14 @@ import { fetchJson, fetchBuffer, FetchError } from '../utils/fetch';
 import { BaseLevel } from '../types/levels';
 import { UpdateMode } from '../types/update';
 import type { R2ThumbnailStore } from '../storage/r2';
-import { readAndNormalizeWebp } from './webp';
+import { createCard } from './cards';
+import { loadOverrides } from './overrides';
 
 async function processLevelsThumbnails(
     mode: UpdateMode,
     store: R2ThumbnailStore,
 ): Promise<Set<number>> {
-    [OVERWRITE_DIRECTORIES.full, OVERWRITE_DIRECTORIES.cards].forEach(
-        (directory) => {
-            if (!fs.existsSync(directory))
-                fs.mkdirSync(directory, { recursive: true });
-        },
-    );
-
-    for (const filename of fs.readdirSync(OVERWRITE_DIRECTORIES.cards)) {
-        if (
-            filename.endsWith('.webp') &&
-            !fs.existsSync(path.join(OVERWRITE_DIRECTORIES.full, filename))
-        ) {
-            throw new Error(
-                `Card override ${filename} requires a matching image in overwrite/full.`,
-            );
-        }
-    }
+    const overrides = await loadOverrides(store);
 
     console.log('Fetching levels...');
     const [levelsAredl, levelsArepl] = await Promise.all([
@@ -67,15 +48,7 @@ async function processLevelsThumbnails(
             const ogFullOutputPath = `og/levels/full/${levelId}.webp`;
             const ogCardOutputPath = `og/levels/cards/${levelId}.webp`;
 
-            const overrideFullPath = path.join(
-                OVERWRITE_DIRECTORIES.full,
-                `${levelId}.webp`,
-            );
-            const overrideCardPath = path.join(
-                OVERWRITE_DIRECTORIES.cards,
-                `${levelId}.webp`,
-            );
-            const hasFullOverride = fs.existsSync(overrideFullPath);
+            const hasFullOverride = overrides.hasFull(levelId);
 
             if (
                 mode === 'add-new' &&
@@ -91,16 +64,14 @@ async function processLevelsThumbnails(
                 return;
             }
 
-            // use local full image if exists
+            // use override > existing full image > remote one
             let sourceImageBuffer;
             if (hasFullOverride) {
-                sourceImageBuffer =
-                    await readAndNormalizeWebp(overrideFullPath);
+                sourceImageBuffer = await overrides.readFull(levelId);
             } else if (mode === 'add-new' && store.has(fullOutputPath)) {
                 sourceImageBuffer = await store.read(fullOutputPath);
             }
 
-            // otherwise fetch remote thumbnail from the geode mod
             if (!sourceImageBuffer) {
                 const remoteThumbnailUrl = `${THUMBNAIL_BASE_URL}/${levelId}/high`;
                 try {
@@ -136,21 +107,19 @@ async function processLevelsThumbnails(
                 sourceImageBuffer,
             );
             if (fullChanged) changedLevels.add(levelId);
-            if (hasFullOverride && !fs.existsSync(overrideCardPath)) {
-                fs.writeFileSync(
-                    overrideCardPath,
-                    await createCard(sourceImageBuffer),
+            let overrideCard: Buffer | undefined;
+            if (hasFullOverride) {
+                overrideCard = await overrides.getOrCreateCard(
+                    levelId,
+                    sourceImageBuffer,
                 );
             }
             const regenerate =
                 fullChanged ||
                 hasFullOverride ||
                 store.pendingLevels.has(levelId);
-            if (hasFullOverride) {
-                await store.write(
-                    cardOutputPath,
-                    await readAndNormalizeWebp(overrideCardPath),
-                );
+            if (overrideCard) {
+                await store.write(cardOutputPath, overrideCard);
             } else if (regenerate || !store.has(cardOutputPath)) {
                 await store.write(
                     cardOutputPath,
@@ -172,9 +141,7 @@ async function processLevelsThumbnails(
 
             if (regenerate || !store.has(ogCardOutputPath)) {
                 const ogCardBuffer = await sharp(
-                    hasFullOverride
-                        ? fs.readFileSync(overrideCardPath)
-                        : sourceImageBuffer,
+                    overrideCard ?? sourceImageBuffer,
                 )
                     .resize(OG_CARD_SIZE.width, OG_CARD_SIZE.height, {
                         fit: 'cover',
@@ -204,20 +171,6 @@ async function processLevelsThumbnails(
         );
     }
     return new Set([...changedLevels, ...store.pendingLevels]);
-}
-
-async function createCard(source: Buffer): Promise<Buffer> {
-    const metadata = await sharp(source).metadata();
-    const cropHeight = Math.min(CARD_HEIGHT, metadata.height);
-    return sharp(source)
-        .extract({
-            left: 0,
-            top: Math.floor((metadata.height - cropHeight) / 2),
-            width: metadata.width,
-            height: cropHeight,
-        })
-        .webp({ quality: 70 })
-        .toBuffer();
 }
 
 export { processLevelsThumbnails };
