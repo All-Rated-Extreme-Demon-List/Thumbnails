@@ -1,6 +1,7 @@
-export const LEVELS_API_URL = 'https://api.aredl.net/v2/api/classic/levels';
+export const LEVELS_API_URL =
+    'https://api.aredl.net/v2/api/classic/levels?exclude_pending=false';
 export const PLAT_LEVELS_API_URL =
-    'https://api.aredl.net/v2/api/platformer/levels';
+    'https://api.aredl.net/v2/api/platformer/levels?exclude_pending=false';
 export const PACKS_API_URL =
     'https://api.aredl.net/v2/api/classic/pack-tiers?v=thumbnails';
 export const PLAT_PACKS_API_URL =
