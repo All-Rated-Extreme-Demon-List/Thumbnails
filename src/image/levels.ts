@@ -9,8 +9,8 @@ import {
     CONCURRENT_LIMIT,
 } from '../config';
 import { fetchJson, fetchBuffer, FetchError } from '../utils/fetch';
-import { BaseLevel } from '../types/levels';
-import { UpdateMode } from '../types/update';
+import type { BaseLevel } from '../types/levels';
+import type { UpdateMode } from '../types/update';
 import type { R2ThumbnailStore } from '../storage/r2';
 import { createCard } from './cards';
 import { loadOverrides } from './overrides';
@@ -48,101 +48,99 @@ async function processLevelsThumbnails(
             const ogFullOutputPath = `og/levels/full/${levelId}.webp`;
             const ogCardOutputPath = `og/levels/cards/${levelId}.webp`;
 
-            const hasFullOverride = overrides.hasFull(levelId);
+            const hasFullOverride = overrides.has('full', levelId);
+            const hasCardOverride = overrides.has('cards', levelId);
+            const pending = store.pendingLevels.has(levelId);
+            const processFull =
+                mode === 'refresh' ||
+                hasFullOverride ||
+                pending ||
+                !store.has(fullOutputPath) ||
+                !store.has(ogFullOutputPath) ||
+                (!hasCardOverride &&
+                    (!store.has(cardOutputPath) ||
+                        !store.has(ogCardOutputPath)));
 
-            if (
-                mode === 'add-new' &&
-                !hasFullOverride &&
-                !store.pendingLevels.has(levelId) &&
-                store.has(fullOutputPath) &&
-                store.has(cardOutputPath) &&
-                store.has(ogFullOutputPath) &&
-                store.has(ogCardOutputPath)
-            ) {
+            if (!processFull && !hasCardOverride) {
                 console.log(`Level ${levelId} skipped`);
                 processedCount++;
                 return;
             }
 
-            // use override > existing full image > remote one
-            let sourceImageBuffer;
-            if (hasFullOverride) {
-                sourceImageBuffer = await overrides.readFull(levelId);
-            } else if (mode === 'add-new' && store.has(fullOutputPath)) {
-                sourceImageBuffer = await store.read(fullOutputPath);
-            }
-
-            if (!sourceImageBuffer) {
-                const remoteThumbnailUrl = `${THUMBNAIL_BASE_URL}/${levelId}/high`;
-                try {
-                    const remote = await fetchBuffer(remoteThumbnailUrl);
-                    sourceImageBuffer = await sharp(remote)
-                        .webp({ quality: 50 })
-                        .toBuffer();
-                } catch (error) {
-                    if (error instanceof FetchError && error.status === 404)
-                        console.warn(
-                            `Remote thumbnail not found for level ${levelId}, retaining any existing images.`,
+            let sourceImageBuffer: Buffer | undefined;
+            let regenerate = mode === 'refresh' || hasFullOverride || pending;
+            if (processFull) {
+                if (hasFullOverride) {
+                    sourceImageBuffer = await overrides.read('full', levelId);
+                } else if (mode === 'add-new' && store.has(fullOutputPath)) {
+                    sourceImageBuffer = await store.read(fullOutputPath);
+                } else {
+                    try {
+                        const remote = await fetchBuffer(
+                            `${THUMBNAIL_BASE_URL}/${levelId}/high`,
                         );
-                    else
-                        console.warn(
-                            `Failed to fetch remote thumbnail for level ${levelId}:`,
-                            error,
-                        );
-                    erroredLevels.push(level);
-                    if (
-                        store.pendingLevels.has(levelId) &&
-                        store.has(fullOutputPath)
-                    ) {
-                        sourceImageBuffer = await store.read(fullOutputPath);
-                    } else {
-                        processedCount++;
-                        return;
+                        sourceImageBuffer = await sharp(remote)
+                            .webp({ quality: 50 })
+                            .toBuffer();
+                    } catch (error) {
+                        if (error instanceof FetchError && error.status === 404)
+                            console.warn(
+                                `Remote thumbnail not found for level ${levelId}, retaining any existing images.`,
+                            );
+                        else
+                            console.warn(
+                                `Failed to fetch remote thumbnail for level ${levelId}:`,
+                                error,
+                            );
+                        erroredLevels.push(level);
+                        if (store.has(fullOutputPath))
+                            sourceImageBuffer =
+                                await store.read(fullOutputPath);
                     }
                 }
             }
 
-            const fullChanged = await store.write(
-                fullOutputPath,
-                sourceImageBuffer,
-            );
-            if (fullChanged) changedLevels.add(levelId);
-            let overrideCard: Buffer | undefined;
-            if (hasFullOverride) {
-                overrideCard = await overrides.getOrCreateCard(
-                    levelId,
+            if (sourceImageBuffer) {
+                const fullChanged = await store.write(
+                    fullOutputPath,
                     sourceImageBuffer,
                 );
+                if (fullChanged) changedLevels.add(levelId);
+                regenerate ||= fullChanged;
+
+                if (regenerate || !store.has(ogFullOutputPath)) {
+                    const ogFullBuffer = await sharp(sourceImageBuffer)
+                        .resize(OG_FULL_SIZE.width, OG_FULL_SIZE.height, {
+                            fit: 'cover',
+                            position: 'centre',
+                        })
+                        .webp({ quality: 70 })
+                        .toBuffer();
+                    await store.write(ogFullOutputPath, ogFullBuffer);
+                }
             }
-            const regenerate =
-                fullChanged ||
-                hasFullOverride ||
-                store.pendingLevels.has(levelId);
+
+            const overrideCard = hasCardOverride
+                ? await overrides.read('cards', levelId)
+                : undefined;
             if (overrideCard) {
                 await store.write(cardOutputPath, overrideCard);
-            } else if (regenerate || !store.has(cardOutputPath)) {
+            } else if (
+                sourceImageBuffer &&
+                (regenerate || !store.has(cardOutputPath))
+            ) {
                 await store.write(
                     cardOutputPath,
                     await createCard(sourceImageBuffer),
                 );
             }
 
-            // create open graph versions
-            if (regenerate || !store.has(ogFullOutputPath)) {
-                const ogFullBuffer = await sharp(sourceImageBuffer)
-                    .resize(OG_FULL_SIZE.width, OG_FULL_SIZE.height, {
-                        fit: 'cover',
-                        position: 'centre',
-                    })
-                    .webp({ quality: 70 })
-                    .toBuffer();
-                await store.write(ogFullOutputPath, ogFullBuffer);
-            }
-
-            if (regenerate || !store.has(ogCardOutputPath)) {
-                const ogCardBuffer = await sharp(
-                    overrideCard ?? sourceImageBuffer,
-                )
+            const ogCardSource = overrideCard ?? sourceImageBuffer;
+            if (
+                ogCardSource &&
+                (hasCardOverride || regenerate || !store.has(ogCardOutputPath))
+            ) {
+                const ogCardBuffer = await sharp(ogCardSource)
                     .resize(OG_CARD_SIZE.width, OG_CARD_SIZE.height, {
                         fit: 'cover',
                         position: 'centre',

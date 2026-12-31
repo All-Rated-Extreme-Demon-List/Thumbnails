@@ -12,7 +12,6 @@ const MANIFEST_KEY = '_meta/thumbnails.json';
 const IMAGE_CACHE_CONTROL = 'public, max-age=3600, s-maxage=604800';
 
 type Entry = { sha256: string; cacheControl: string };
-type WriteOptions = { createOnly?: boolean; cacheControl?: string };
 type Manifest = {
     version: 1;
     objects: Record<string, Entry>;
@@ -123,60 +122,30 @@ export async function openR2Store() {
         return keys;
     }
 
-    async function write(
-        key: string,
-        buffer: Buffer,
-        options: WriteOptions = {},
-    ): Promise<boolean> {
-        const published =
-            /^(?:levels\/(?:full|cards)\/\d+|og\/levels\/(?:full|cards)\/\d+|packs\/[a-zA-Z0-9-]+)\.webp$/.test(
-                key,
-            );
-        const cacheControl = options.cacheControl ?? IMAGE_CACHE_CONTROL;
+    async function write(key: string, buffer: Buffer): Promise<boolean> {
         buffer = await ensureWebp(buffer);
         const sha256 = imageHash(buffer);
         const previous = manifest.objects[key];
         const contentChanged = previous?.sha256 !== sha256;
-        if (
-            published &&
-            !options.createOnly &&
-            !contentChanged &&
-            previous.cacheControl === cacheControl
-        )
+        if (!contentChanged && previous.cacheControl === IMAGE_CACHE_CONTROL)
             return false;
 
-        try {
-            await client.send(
-                new PutObjectCommand({
-                    Bucket: bucket,
-                    Key: key,
-                    Body: buffer,
-                    ContentType: 'image/webp',
-                    CacheControl: cacheControl,
-                    IfNoneMatch: options.createOnly ? '*' : undefined,
-                }),
-            );
-        } catch (error) {
-            if (
-                options.createOnly &&
-                ((error as { $metadata?: { httpStatusCode?: number } })
-                    .$metadata?.httpStatusCode === 412 ||
-                    (error as { name?: string }).name === 'PreconditionFailed')
-            ) {
-                reads.delete(key);
-                return false;
-            }
-            throw error;
-        }
+        await client.send(
+            new PutObjectCommand({
+                Bucket: bucket,
+                Key: key,
+                Body: buffer,
+                ContentType: 'image/webp',
+                CacheControl: IMAGE_CACHE_CONTROL,
+            }),
+        );
         reads.set(key, Promise.resolve(buffer));
         uploadedKeys.add(key);
-        if (published) {
-            manifest.objects[key] = { sha256, cacheControl };
-            const match = /^levels\/full\/(\d+)\.webp$/.exec(key);
-            if (contentChanged && match) pendingLevels.add(Number(match[1]));
-            dirty = true;
-        }
-        return published ? contentChanged : true;
+        manifest.objects[key] = { sha256, cacheControl: IMAGE_CACHE_CONTROL };
+        const match = /^levels\/full\/(\d+)\.webp$/.exec(key);
+        if (contentChanged && match) pendingLevels.add(Number(match[1]));
+        dirty = true;
+        return contentChanged;
     }
 
     return {
